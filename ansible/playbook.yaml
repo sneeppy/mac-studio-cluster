@@ -1,0 +1,194 @@
+# Настройка Mac Studio по mac-studio-setup.md
+# Запуск из папки ansible/:
+#   ansible-playbook playbook.yaml --ask-vault-pass
+#
+# Порядок плеев:
+#   1. Базовая настройка: вход ПО ПАРОЛЮ (econdata), Ansible кладёт свой ключ.
+#   2. Проверка входа ТОЛЬКО ПО КЛЮЧУ: если ключ не работает, дальше не идём.
+#   3. Ужесточение SSH: пароли выключаются.
+#
+# Нужен sshpass на сервере управления: sudo apt install sshpass
+
+# ---------- Плей 1. Базовая настройка ----------
+- name: apple-cluster
+  hosts: mac-studios
+  vars_files:
+    - vault.yml
+  vars:
+    ssh_group: econdata-users
+    ssh_group_display: "Econdata users"
+    ssh_users: "{{ vault_ssh_users }}"
+    # Вход по паролю econdata, пока на Mac нет ключа Ansible.
+    ansible_password: "{{ vault_econdata_password }}"
+    ansible_become_password: "{{ vault_econdata_password }}"
+
+  tasks:
+    - name: Прочитать текущие имена машины
+      ansible.builtin.command: "scutil --get {{ item }}"
+      loop:
+        - ComputerName
+        - LocalHostName
+        - HostName
+      register: host_names
+      failed_when: false
+      changed_when: false
+
+    - name: Задать имена машины, если они отличаются
+      become: true
+      ansible.builtin.command: "scutil --set {{ item.item }} {{ inventory_hostname }}"
+      loop: "{{ host_names.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stdout | default('') != inventory_hostname
+
+    # rc 56 = запись не найдена (нормально); любые другие ошибки должны падать
+    - name: Проверить, существуют ли пользователи
+      ansible.builtin.command: "dscl . -read /Users/{{ item.name }}"
+      loop: "{{ ssh_users }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: users_info
+      failed_when: result.rc not in [0, 56]
+      changed_when: false
+
+    - name: Создать недостающих пользователей
+      become: true
+      ansible.builtin.command: >-
+        sysadminctl -addUser {{ item.item.name }}
+        -fullName {{ item.item.full_name | quote }}
+        -password {{ item.item.password | quote }}
+        {{ '-admin' if item.item.admin | default(false) else '' }}
+        -adminUser {{ ansible_user_id }}
+        -adminPassword {{ vault_econdata_password | quote }}
+      loop: "{{ users_info.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.rc != 0
+      no_log: true
+
+    # Политика выставляется ТОЛЬКО при создании учётки (rc != 0).
+    # Повторный запуск её не трогает, иначе пароль требовали бы менять каждый раз.
+    - name: Заставить новых пользователей сменить пароль при первом входе
+      become: true
+      ansible.builtin.command: >-
+        pwpolicy -a {{ ansible_user_id }} -p {{ vault_econdata_password | quote }}
+        -u {{ item.item.name }} -setpolicy "newPasswordRequired=1"
+      loop: "{{ users_info.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.rc != 0 and item.item.name != ansible_user_id
+      no_log: true
+
+    - name: Создать домашние папки
+      become: true
+      ansible.builtin.command: "createhomedir -c -u {{ item.name }}"
+      args:
+        creates: "/Users/{{ item.name }}"
+      loop: "{{ ssh_users }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Проверить, есть ли группа SSH
+      become: true
+      ansible.builtin.command: "dscl . -read /Groups/{{ ssh_group }}"
+      register: group_info
+      failed_when: result.rc not in [0, 56]
+      changed_when: false
+
+    - name: Создать группу SSH, если её нет
+      become: true
+      ansible.builtin.command: 'dseditgroup -o create -r "{{ ssh_group_display }}" {{ ssh_group }}'
+      when: group_info.rc != 0
+
+    - name: Проверить членство пользователей в группе
+      become: true
+      ansible.builtin.command: "dseditgroup -o checkmember -m {{ item.name }} {{ ssh_group }}"
+      loop: "{{ ssh_users }}"
+      register: membership
+      failed_when: false
+      changed_when: false
+
+    - name: Добавить пользователей в группу SSH
+      become: true
+      ansible.builtin.command: "dseditgroup -o edit -a {{ item.item.name }} -t user {{ ssh_group }}"
+      loop: "{{ membership.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.rc != 0
+
+    - name: Положить публичные ключи в authorized_keys
+      become: true
+      ansible.posix.authorized_key:
+        user: "{{ item.0.name }}"
+        key: "{{ item.1 }}"
+        key_options: "{{ item.0.key_options | default(omit) }}"
+        manage_dir: true
+        state: present
+      loop: "{{ ssh_users | subelements('public_keys') }}"
+      loop_control:
+        label: "{{ item.0.name }}"
+
+
+# ---------- Плей 2. Проверка входа ТОЛЬКО ПО КЛЮЧУ ----------
+# Пароль здесь не задан, а PasswordAuthentication=no запрещает SSH пробовать его.
+# Если ключ не работает, плей упадёт ДО ужесточения sshd.
+- name: Проверка входа по ключу
+  hosts: mac-studios
+  vars:
+    ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
+  tasks:
+    - name: ping по ключу
+      ansible.builtin.ping:
+
+
+# ---------- Плей 3. Ужесточение SSH ----------
+- name: ssh-config
+  hosts: mac-studios
+  serial: 1
+  vars_files:
+    - vault.yml
+  vars:
+    ssh_group: econdata-users
+    ansible_become_password: "{{ vault_econdata_password }}"
+    ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
+
+  tasks:
+    - name: Проверить, что Ansible-пользователь входит в группу SSH
+      become: true
+      ansible.builtin.command: "dseditgroup -o checkmember -m {{ ansible_user_id }} {{ ssh_group }}"
+      changed_when: false
+
+    - name: Записать drop-in с ограничениями и проверить sshd
+      become: true
+      block:
+        - name: Записать 050-hardening.conf
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/050-hardening.conf
+            owner: root
+            group: wheel
+            mode: "0644"
+            validate: /usr/sbin/sshd -t -f %s
+            content: |
+              PubkeyAuthentication yes
+              PasswordAuthentication no
+              KbdInteractiveAuthentication no
+              AuthenticationMethods publickey
+              PermitRootLogin no
+              PermitEmptyPasswords no
+              AllowGroups {{ ssh_group }}
+              MaxAuthTries 3
+              LoginGraceTime 30
+
+        - name: Проверить итоговую конфигурацию sshd
+          ansible.builtin.command: /usr/sbin/sshd -t
+          changed_when: false
+
+      rescue:
+        - name: Удалить drop-in при ошибке
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/050-hardening.conf
+            state: absent
+
+        - name: Остановиться с сообщением
+          ansible.builtin.fail:
+            msg: "sshd-конфиг невалиден. Drop-in удалён, доступ сохранён."
