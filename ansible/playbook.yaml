@@ -48,7 +48,7 @@
       loop_control:
         label: "{{ item.name }}"
       register: users_info
-      failed_when: result.rc not in [0, 56]
+      failed_when: users_info.rc not in [0, 56]
       changed_when: false
 
     - name: Создать недостающих пользователей
@@ -92,7 +92,7 @@
       become: true
       ansible.builtin.command: "dscl . -read /Groups/{{ ssh_group }}"
       register: group_info
-      failed_when: result.rc not in [0, 56]
+      failed_when: group_info.rc not in [0, 56]
       changed_when: false
 
     - name: Создать группу SSH, если её нет
