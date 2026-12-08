@@ -102,6 +102,6 @@ ansible-playbook base-setup.yaml --ask-vault-pass
 ansible-playbook exo-cluster.yaml --ask-vault-pass
 ```
 
-Плейбук проверит статус RDMA, поставит зависимости (`brew`, `uv`, `node`, `rust`), соберёт EXO из исходников, настроит RDMA-сеть и запустит сервис `io.exo.daemon` через `launchd` (дашборд и API на `http://localhost:52415`).
+Плейбук идет блоками: preflight → system deps (Homebrew) → runtime deps / сборка от пользователя `inference` → RDMA (sudo) → LaunchDaemon. Процесс `io.exo.daemon` работает от `inference`. SSH и sudo по-прежнему от admin.
 
 Чтобы гарантировать одинаковую сборку на всех узлах, зафиксируйте коммит или тег в переменной `exo_version` в `ansible/exo-cluster.yaml`. Если RDMA-сеть пока настраивать не нужно, запускайте с `-e exo_configure_rdma_net=false`.

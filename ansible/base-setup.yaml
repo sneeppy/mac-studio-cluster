@@ -1,13 +1,4 @@
-# Настройка Mac Studio по mac-studio-setup.md
-# Запуск из папки ansible/:
-#   ansible-playbook base-setup.yaml --ask-vault-pass
-#
-# Порядок плеев:
-#   1. Базовая настройка: вход ПО ПАРОЛЮ (econdata), Ansible кладёт свой ключ.
-#   2. Проверка входа ТОЛЬКО ПО КЛЮЧУ: если ключ не работает, дальше не идём.
-#   3. Ужесточение SSH: пароли выключаются.
-#
-# Нужен sshpass на сервере управления: sudo apt install sshpass
+# Настройка Mac Studio
 
 # ---------- Плей 1. Базовая настройка ----------
 - name: apple-cluster
@@ -18,9 +9,8 @@
     ssh_group: econdata-users
     ssh_group_display: "Econdata users"
     ssh_users: "{{ vault_ssh_users }}"
-    # Вход по паролю econdata, пока на Mac нет ключа Ansible.
-    ansible_password: "{{ vault_econdata_password }}"
-    ansible_become_password: "{{ vault_econdata_password }}"
+    ansible_password: "{{ vault_admin_password }}"
+    ansible_become_password: "{{ vault_admin_password }}"
 
   tasks:
     - name: Прочитать текущие имена машины
@@ -41,7 +31,6 @@
         label: "{{ item.item }}"
       when: item.stdout | default('') != inventory_hostname
 
-    # rc 56 = запись не найдена (нормально); любые другие ошибки должны падать
     - name: Проверить, существуют ли пользователи
       ansible.builtin.command: "dscl . -read /Users/{{ item.name }}"
       loop: "{{ ssh_users }}"
@@ -59,19 +48,17 @@
         -password {{ item.item.password | quote }}
         {{ '-admin' if item.item.admin | default(false) else '' }}
         -adminUser {{ ansible_facts['user_id'] }}
-        -adminPassword {{ vault_econdata_password | quote }}
+        -adminPassword {{ vault_admin_password | quote }}
       loop: "{{ users_info.results }}"
       loop_control:
         label: "{{ item.item.name }}"
       when: item.rc != 0
       no_log: true
 
-    # Политика выставляется ТОЛЬКО при создании учётки (rc != 0).
-    # Повторный запуск её не трогает, иначе пароль требовали бы менять каждый раз.
     - name: Заставить новых пользователей сменить пароль при первом входе
       become: true
       ansible.builtin.command: >-
-        pwpolicy -a {{ ansible_facts['user_id'] }} -p {{ vault_econdata_password | quote }}
+        pwpolicy -a {{ ansible_facts['user_id'] }} -p {{ vault_admin_password | quote }}
         -u {{ item.item.name }} -setpolicy "newPasswordRequired=1"
       loop: "{{ users_info.results }}"
       loop_control:
@@ -132,8 +119,6 @@
 
 
 # ---------- Плей 2. Проверка входа ТОЛЬКО ПО КЛЮЧУ ----------
-# Пароль здесь не задан, а PasswordAuthentication=no запрещает SSH пробовать его.
-# Если ключ не работает, плей упадёт ДО ужесточения sshd.
 - name: Проверка входа по ключу
   hosts: mac-studios
   vars:
@@ -151,7 +136,7 @@
     - vault.yml
   vars:
     ssh_group: econdata-users
-    ansible_become_password: "{{ vault_econdata_password }}"
+    ansible_become_password: "{{ vault_admin_password }}"
     ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
 
   tasks:

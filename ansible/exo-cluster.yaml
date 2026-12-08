@@ -1,36 +1,26 @@
 # Установка и запуск EXO на кластере Mac Studio
-# Запуск из папки ansible/:
-#   ansible-playbook exo-cluster.yaml --ask-vault-pass
-#
-# Перед запуском на каждом Mac вручную:
-#   1. Соединить Mac кабелями Thunderbolt 5.
-#   2. В Recovery Mode выполнить: rdma_ctl enable, затем перезагрузить Mac.
-#   3. Установить Xcode.
 
 - name: Установка и настройка EXO
   hosts: mac-studios
   vars_files:
     - vault.yml
   vars:
-    exo_user: econdata
+    exo_user: inference
     exo_home: "/Users/{{ exo_user }}"
     exo_dir: "{{ exo_home }}/exo"
     exo_repo: "https://github.com/exo-explore/exo.git"
-    # v1.0.71. При смене версии сверяйте требования в README этого релиза
     exo_version: "fd707de30b42db4211d15da96b9052e1dc280ed1"
-    # Имя кластера должно быть одинаковым на всех Mac, иначе узлы не увидят друг друга
     exo_namespace: "mac-studio-cluster"
     exo_configure_rdma_net: true
     exo_force_rebuild: false
     exo_install_macmon: true
     exo_path: "{{ exo_home }}/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    ansible_become_password: "{{ vault_econdata_password }}"
+    ansible_become_password: "{{ vault_admin_password }}"
     ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
 
   tasks:
-    # ---------- 1. Prerequisites ----------
+    # ---------- 0. Preflight ----------
 
-    # EXO 1.0.71
     - name: Проверить Metal Toolchain
       ansible.builtin.command: xcrun -find metal
       register: metal_check
@@ -41,6 +31,21 @@
       ansible.builtin.fail:
         msg: "Metal Toolchain не найден. Установите Xcode."
       when: metal_check.rc != 0
+
+    - name: Проверить, что пользователь {{ exo_user }} существует
+      ansible.builtin.command: "dscl . -read /Users/{{ exo_user }} UniqueID"
+      register: exo_user_info
+      failed_when: false
+      changed_when: false
+
+    - name: Остановиться, если нет пользователя {{ exo_user }}
+      ansible.builtin.fail:
+        msg: >-
+          Пользователь {{ exo_user }} не найден. Сначала выполните base-setup.yaml
+          (vault_ssh_users должен содержать {{ exo_user }}).
+      when: exo_user_info.rc != 0
+
+    # ---------- 1. System deps ----------
 
     - name: Проверить наличие Homebrew
       ansible.builtin.stat:
@@ -53,19 +58,51 @@
         "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
       when: not brew_stat.stat.exists
 
-    - name: Установить uv и node через Homebrew
-      ansible.builtin.command: /opt/homebrew/bin/brew install uv node
+    - name: Проверить, установлен ли uv
+      ansible.builtin.command: /opt/homebrew/bin/brew list --versions uv
+      register: uv_pkg
+      failed_when: false
+      changed_when: false
+
+    - name: Проверить, установлен ли node
+      ansible.builtin.command: /opt/homebrew/bin/brew list --versions node
+      register: node_pkg
+      failed_when: false
+      changed_when: false
+
+    - name: Установить uv через Homebrew
+      ansible.builtin.command: /opt/homebrew/bin/brew install uv
       environment:
         PATH: "{{ exo_path }}"
-      register: brew_install
-      changed_when: "'already installed' not in brew_install.stderr"
+      when: uv_pkg.rc != 0
 
-    # EXO 1.0.71 требует Python 3.13 (requires-python = "==3.13.*")
+    - name: Установить node через Homebrew
+      ansible.builtin.command: /opt/homebrew/bin/brew install node
+      environment:
+        PATH: "{{ exo_path }}"
+      when: node_pkg.rc != 0
+
+    # ---------- 2. Runtime deps ----------
+
+    - name: Проверить наличие Python 3.13 у uv
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: /opt/homebrew/bin/uv python list --only-installed
+      register: uv_py
+      failed_when: false
+      changed_when: false
+      environment:
+        HOME: "{{ exo_home }}"
+        PATH: "{{ exo_path }}"
+
     - name: Установить Python 3.13 через uv
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.command: /opt/homebrew/bin/uv python install 3.13
       environment:
+        HOME: "{{ exo_home }}"
         PATH: "{{ exo_path }}"
-      changed_when: false
+      when: "'cpython-3.13' not in (uv_py.stdout | default(''))"
 
     - name: Проверить наличие Rust
       ansible.builtin.stat:
@@ -73,32 +110,51 @@
       register: cargo_stat
 
     - name: Установить Rust через rustup
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.shell: >-
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+      environment:
+        HOME: "{{ exo_home }}"
       when: not cargo_stat.stat.exists
 
-    # EXO 1.0.71 требует Rust nightly для сборки Rust-биндингов
+    - name: Проверить наличие Rust nightly
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: "{{ exo_home }}/.cargo/bin/rustup toolchain list"
+      register: rust_toolchains
+      changed_when: false
+      environment:
+        HOME: "{{ exo_home }}"
+        PATH: "{{ exo_path }}"
+
     - name: Установить Rust nightly
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.command: "{{ exo_home }}/.cargo/bin/rustup toolchain install nightly --profile minimal"
       environment:
+        HOME: "{{ exo_home }}"
         PATH: "{{ exo_path }}"
-      changed_when: false
+      when: "'nightly' not in (rust_toolchains.stdout | default(''))"
 
-    # Рекомендованный в README форк macmon (Homebrew-версия 0.6.1 падает на M5).
-    # creates: переустанавливается только если бинарника нет. Чтобы обновить, удалите ~/.cargo/bin/macmon
     - name: Установить macmon (мониторинг, рекомендованный форк)
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.command: >-
-        cargo install --git https://github.com/vladkens/macmon
-        --rev a1cd06b6cc0d5e61db24fd8832e74cd992097a7d macmon --force
+        {{ exo_home }}/.cargo/bin/cargo install --git https://github.com/vladkens/macmon
+        --rev a1cd06b6cc0d5e61db24fd8832e74cd992097a7d macmon
       args:
         creates: "{{ exo_home }}/.cargo/bin/macmon"
       environment:
+        HOME: "{{ exo_home }}"
         PATH: "{{ exo_path }}"
       when: exo_install_macmon | bool
 
-    # ---------- 2. Clone & Build ----------
+    # ---------- 3. App build ----------
 
     - name: Клонировать / обновить репозиторий EXO
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.git:
         repo: "{{ exo_repo }}"
         dest: "{{ exo_dir }}"
@@ -113,22 +169,28 @@
       register: exo_venv
 
     - name: Собрать дашборд EXO
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.shell: npm install && npm run build
       args:
         chdir: "{{ exo_dir }}/dashboard"
       environment:
+        HOME: "{{ exo_home }}"
         PATH: "{{ exo_path }}"
       when: exo_git.changed or not exo_venv.stat.exists or exo_force_rebuild
 
     - name: Установить Python-зависимости EXO
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.command: /opt/homebrew/bin/uv sync
       args:
         chdir: "{{ exo_dir }}"
       environment:
+        HOME: "{{ exo_home }}"
         PATH: "{{ exo_path }}"
       when: exo_git.changed or not exo_venv.stat.exists or exo_force_rebuild
 
-    # ---------- 3. RDMA ----------
+    # ---------- 4. Host network ----------
 
     - name: Проверить статус RDMA
       ansible.builtin.command: rdma_ctl status
@@ -148,14 +210,55 @@
       register: rdma_script
       when: exo_configure_rdma_net | bool
 
-    - name: Настроить RDMA-сеть (отключить Thunderbolt Bridge, включить DHCP на RDMA-портах)
+    - name: Проверить маркер настройки RDMA-сети
+      ansible.builtin.stat:
+        path: "{{ exo_home }}/.exo/rdma-net-configured"
+      register: rdma_marker
+      when: exo_configure_rdma_net | bool
+
+    - name: Создать директорию .exo у {{ exo_user }}
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.file:
+        path: "{{ exo_home }}/.exo"
+        state: directory
+        mode: "0755"
+      when:
+        - exo_configure_rdma_net | bool
+        - rdma_script is not skipped
+        - rdma_marker is not skipped
+        - rdma_script.stat.exists
+        - not rdma_marker.stat.exists
+
+    - name: Настроить RDMA-сеть
       become: true
       ansible.builtin.command: "bash {{ exo_dir }}/tmp/set_rdma_network_config.sh"
-      when: exo_configure_rdma_net | bool and rdma_script.stat.exists | default(false)
+      when:
+        - exo_configure_rdma_net | bool
+        - rdma_script is not skipped
+        - rdma_marker is not skipped
+        - rdma_script.stat.exists
+        - not rdma_marker.stat.exists
 
-    # ---------- 4. Запуск (LaunchDaemon) ----------
+    - name: Отметить, что RDMA-сеть настроена
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.file:
+        path: "{{ exo_home }}/.exo/rdma-net-configured"
+        state: touch
+        mode: "0644"
+      when:
+        - exo_configure_rdma_net | bool
+        - rdma_script is not skipped
+        - rdma_marker is not skipped
+        - rdma_script.stat.exists
+        - not rdma_marker.stat.exists
+
+    # ---------- 5. Service ----------
 
     - name: Создать директорию для логов EXO
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.file:
         path: "{{ exo_home }}/.exo/logs"
         state: directory
