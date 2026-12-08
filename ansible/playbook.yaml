@@ -58,7 +58,7 @@
         -fullName {{ item.item.full_name | quote }}
         -password {{ item.item.password | quote }}
         {{ '-admin' if item.item.admin | default(false) else '' }}
-        -adminUser {{ ansible_user_id }}
+        -adminUser {{ ansible_facts['user_id'] }}
         -adminPassword {{ vault_econdata_password | quote }}
       loop: "{{ users_info.results }}"
       loop_control:
@@ -71,12 +71,12 @@
     - name: Заставить новых пользователей сменить пароль при первом входе
       become: true
       ansible.builtin.command: >-
-        pwpolicy -a {{ ansible_user_id }} -p {{ vault_econdata_password | quote }}
+        pwpolicy -a {{ ansible_facts['user_id'] }} -p {{ vault_econdata_password | quote }}
         -u {{ item.item.name }} -setpolicy "newPasswordRequired=1"
       loop: "{{ users_info.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.rc != 0 and item.item.name != ansible_user_id
+      when: item.rc != 0 and item.item.name != ansible_facts['user_id']
       no_log: true
 
     - name: Создать домашние папки
@@ -104,6 +104,8 @@
       become: true
       ansible.builtin.command: "dseditgroup -o checkmember -m {{ item.name }} {{ ssh_group }}"
       loop: "{{ ssh_users }}"
+      loop_control:
+        label: "{{ item.name }}"
       register: membership
       failed_when: false
       changed_when: false
@@ -155,7 +157,7 @@
   tasks:
     - name: Проверить, что Ansible-пользователь входит в группу SSH
       become: true
-      ansible.builtin.command: "dseditgroup -o checkmember -m {{ ansible_user_id }} {{ ssh_group }}"
+      ansible.builtin.command: "dseditgroup -o checkmember -m {{ ansible_facts['user_id'] }} {{ ssh_group }}"
       changed_when: false
 
     - name: Записать drop-in с ограничениями и проверить sshd
