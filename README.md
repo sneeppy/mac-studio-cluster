@@ -6,10 +6,11 @@ Ansible-плейбук для первичной настройки Mac Studio: 
 
 ```
 ansible/
-├── ansible.cfg      # настройки Ansible
-├── inventory.ini    # список хостов
-├── playbook.yaml    # основной плейбук
-└── vault.yml        # пользователи, пароли и публичные ключи
+├── ansible.cfg         # настройки Ansible
+├── inventory.ini       # список хостов
+├── base-setup.yaml     # базовая настройка (имена, пользователи, SSH)
+├── exo-cluster.yaml    # настройка RDMA-сети, установка и запуск EXO 
+└── vault.yml           # пользователи, пароли и публичные ключи
 ```
 
 ## Требования
@@ -27,20 +28,30 @@ ansible/
 
 Все команды выполняются на самом Mac, в Терминале, под учётной записью администратора. Учётка должна быть создана заранее при первом запуске Mac.
 
-### 1. Command Line Tools (Xcode)
+### 1. Xcode
 
-```bash
-xcode-select --install
-```
+1. Установите Xcode из App Store.
+2. Выберите его как активный набор инструментов:
 
-Подтвердите установку в появившемся окне. Нужен интернет, около 1–2 ГБ. Команду нельзя запускать по SSH: окно не появится.
+   ```bash
+   sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+   ```
+
+3. Примите лицензию и доустановите системные компоненты:
+
+   ```bash
+   sudo xcodebuild -license accept
+   sudo xcodebuild -runFirstLaunch
+   ```
 
 Проверка:
 
 ```bash
-xcode-select -p
+xcrun -find metal
 python3 --version
 ```
+
+Команда `xcrun -find metal` должна вывести путь к компилятору Metal. Если Xcode просит отдельный компонент, выполните `xcodebuild -downloadComponent MetalToolchain` и повторите проверку.
 
 ### 2. Remote Login
 
@@ -53,12 +64,25 @@ sudo systemsetup -getremotelogin
 
 Если команда завершается ошибкой, выдайте Terminal доступ к диску: **System Settings → Privacy & Security → Full Disk Access → Terminal**. Затем повторите команду.
 
-## Запуск
+### 3. Включение RDMA
+
+Нужна macOS 26.2+ (одинаковая версия на всех узлах) и кабели Thunderbolt 5 (не используйте порт TB5 рядом с Ethernet).
+
+1. Выключите Mac, затем зажмите кнопку питания на 10 секунд → **Options** (Recovery Mode).
+2. Откройте **Utilities → Terminal** и выполните:
+   ```bash
+   rdma_ctl enable
+   ```
+3. Перезагрузите Mac.
+
+## Запуск Ansible
+
+### 1. Базовая настройка
 
 Из папки `ansible/`:
 
 ```bash
-ansible-playbook playbook.yaml --ask-vault-pass
+ansible-playbook base-setup.yaml --ask-vault-pass
 ```
 
 Плейбук идёт в три этапа:
@@ -68,3 +92,16 @@ ansible-playbook playbook.yaml --ask-vault-pass
 3. **Ужесточение SSH.** Вход только по ключу, без root, доступ только для группы.
 
 Плейбук можно запускать повторно: уже существующие пользователи и настройки не пересоздаются.
+
+
+### 2. Настройка RDMA-сети, установка и запуск EXO
+
+Из папки `ansible/`:
+
+```bash
+ansible-playbook exo-cluster.yaml --ask-vault-pass
+```
+
+Плейбук проверит статус RDMA, поставит зависимости (`brew`, `uv`, `node`, `rust`), соберёт EXO из исходников, настроит RDMA-сеть и запустит сервис `io.exo.daemon` через `launchd` (дашборд и API на `http://localhost:52415`).
+
+Чтобы гарантировать одинаковую сборку на всех узлах, зафиксируйте коммит или тег в переменной `exo_version` в `ansible/exo-cluster.yaml`. Если RDMA-сеть пока настраивать не нужно, запускайте с `-e exo_configure_rdma_net=false`.

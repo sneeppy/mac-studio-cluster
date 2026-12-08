@@ -1,6 +1,6 @@
 # Настройка Mac Studio по mac-studio-setup.md
 # Запуск из папки ansible/:
-#   ansible-playbook playbook.yaml --ask-vault-pass
+#   ansible-playbook base-setup.yaml --ask-vault-pass
 #
 # Порядок плеев:
 #   1. Базовая настройка: вход ПО ПАРОЛЮ (econdata), Ansible кладёт свой ключ.

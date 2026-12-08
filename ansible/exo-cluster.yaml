@@ -1,0 +1,227 @@
+# Установка и запуск EXO на кластере Mac Studio
+# Запуск из папки ansible/:
+#   ansible-playbook exo-cluster.yaml --ask-vault-pass
+#
+# Перед запуском на каждом Mac вручную:
+#   1. Соединить Mac кабелями Thunderbolt 5.
+#   2. В Recovery Mode выполнить: rdma_ctl enable, затем перезагрузить Mac.
+#   3. Установить Xcode.
+
+- name: Установка и настройка EXO
+  hosts: mac-studios
+  vars_files:
+    - vault.yml
+  vars:
+    exo_user: econdata
+    exo_home: "/Users/{{ exo_user }}"
+    exo_dir: "{{ exo_home }}/exo"
+    exo_repo: "https://github.com/exo-explore/exo.git"
+    # v1.0.71. При смене версии сверяйте требования в README этого релиза
+    exo_version: "fd707de30b42db4211d15da96b9052e1dc280ed1"
+    # Имя кластера должно быть одинаковым на всех Mac, иначе узлы не увидят друг друга
+    exo_namespace: "mac-studio-cluster"
+    exo_configure_rdma_net: true
+    exo_force_rebuild: false
+    exo_install_macmon: true
+    exo_path: "{{ exo_home }}/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    ansible_become_password: "{{ vault_econdata_password }}"
+    ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
+
+  tasks:
+    # ---------- 1. Prerequisites ----------
+
+    # EXO 1.0.71
+    - name: Проверить Metal Toolchain
+      ansible.builtin.command: xcrun -find metal
+      register: metal_check
+      failed_when: false
+      changed_when: false
+
+    - name: Остановиться, если нет Xcode
+      ansible.builtin.fail:
+        msg: "Metal Toolchain не найден. Установите Xcode."
+      when: metal_check.rc != 0
+
+    - name: Проверить наличие Homebrew
+      ansible.builtin.stat:
+        path: /opt/homebrew/bin/brew
+      register: brew_stat
+
+    - name: Установить Homebrew
+      ansible.builtin.shell: >-
+        NONINTERACTIVE=1 /bin/bash -c
+        "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+      when: not brew_stat.stat.exists
+
+    - name: Установить uv и node через Homebrew
+      ansible.builtin.command: /opt/homebrew/bin/brew install uv node
+      environment:
+        PATH: "{{ exo_path }}"
+      register: brew_install
+      changed_when: "'already installed' not in brew_install.stderr"
+
+    # EXO 1.0.71 требует Python 3.13 (requires-python = "==3.13.*")
+    - name: Установить Python 3.13 через uv
+      ansible.builtin.command: /opt/homebrew/bin/uv python install 3.13
+      environment:
+        PATH: "{{ exo_path }}"
+      changed_when: false
+
+    - name: Проверить наличие Rust
+      ansible.builtin.stat:
+        path: "{{ exo_home }}/.cargo/bin/cargo"
+      register: cargo_stat
+
+    - name: Установить Rust через rustup
+      ansible.builtin.shell: >-
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+      when: not cargo_stat.stat.exists
+
+    # EXO 1.0.71 требует Rust nightly для сборки Rust-биндингов
+    - name: Установить Rust nightly
+      ansible.builtin.command: "{{ exo_home }}/.cargo/bin/rustup toolchain install nightly --profile minimal"
+      environment:
+        PATH: "{{ exo_path }}"
+      changed_when: false
+
+    # Рекомендованный в README форк macmon (Homebrew-версия 0.6.1 падает на M5).
+    # creates: переустанавливается только если бинарника нет. Чтобы обновить, удалите ~/.cargo/bin/macmon
+    - name: Установить macmon (мониторинг, рекомендованный форк)
+      ansible.builtin.command: >-
+        cargo install --git https://github.com/vladkens/macmon
+        --rev a1cd06b6cc0d5e61db24fd8832e74cd992097a7d macmon --force
+      args:
+        creates: "{{ exo_home }}/.cargo/bin/macmon"
+      environment:
+        PATH: "{{ exo_path }}"
+      when: exo_install_macmon | bool
+
+    # ---------- 2. Clone & Build ----------
+
+    - name: Клонировать / обновить репозиторий EXO
+      ansible.builtin.git:
+        repo: "{{ exo_repo }}"
+        dest: "{{ exo_dir }}"
+        version: "{{ exo_version }}"
+        force: false
+      register: exo_git
+      notify: Перезапустить EXO
+
+    - name: Проверить наличие .venv
+      ansible.builtin.stat:
+        path: "{{ exo_dir }}/.venv"
+      register: exo_venv
+
+    - name: Собрать дашборд EXO
+      ansible.builtin.shell: npm install && npm run build
+      args:
+        chdir: "{{ exo_dir }}/dashboard"
+      environment:
+        PATH: "{{ exo_path }}"
+      when: exo_git.changed or not exo_venv.stat.exists or exo_force_rebuild
+
+    - name: Установить Python-зависимости EXO
+      ansible.builtin.command: /opt/homebrew/bin/uv sync
+      args:
+        chdir: "{{ exo_dir }}"
+      environment:
+        PATH: "{{ exo_path }}"
+      when: exo_git.changed or not exo_venv.stat.exists or exo_force_rebuild
+
+    # ---------- 3. RDMA ----------
+
+    - name: Проверить статус RDMA
+      ansible.builtin.command: rdma_ctl status
+      register: rdma_status
+      failed_when: false
+      changed_when: false
+
+    - name: Показать статус RDMA
+      ansible.builtin.debug:
+        msg: >-
+          RDMA status: {{ rdma_status.stdout | default(rdma_status.stderr) | trim }}.
+          Если RDMA не включён, выполните `rdma_ctl enable` в Recovery Mode.
+
+    - name: Проверить наличие скрипта настройки RDMA-сети
+      ansible.builtin.stat:
+        path: "{{ exo_dir }}/tmp/set_rdma_network_config.sh"
+      register: rdma_script
+      when: exo_configure_rdma_net | bool
+
+    - name: Настроить RDMA-сеть (отключить Thunderbolt Bridge, включить DHCP на RDMA-портах)
+      become: true
+      ansible.builtin.command: "bash {{ exo_dir }}/tmp/set_rdma_network_config.sh"
+      when: exo_configure_rdma_net | bool and rdma_script.stat.exists | default(false)
+
+    # ---------- 4. Запуск (LaunchDaemon) ----------
+
+    - name: Создать директорию для логов EXO
+      ansible.builtin.file:
+        path: "{{ exo_home }}/.exo/logs"
+        state: directory
+        mode: "0755"
+
+    - name: Записать LaunchDaemon для EXO
+      become: true
+      ansible.builtin.copy:
+        dest: /Library/LaunchDaemons/io.exo.daemon.plist
+        owner: root
+        group: wheel
+        mode: "0644"
+        content: |
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>Label</key>
+            <string>io.exo.daemon</string>
+            <key>UserName</key>
+            <string>{{ exo_user }}</string>
+            <key>WorkingDirectory</key>
+            <string>{{ exo_dir }}</string>
+            <key>ProgramArguments</key>
+            <array>
+              <string>/opt/homebrew/bin/uv</string>
+              <string>run</string>
+              <string>exo</string>
+            </array>
+            <key>EnvironmentVariables</key>
+            <dict>
+              <key>HOME</key>
+              <string>{{ exo_home }}</string>
+              <key>PATH</key>
+              <string>{{ exo_path }}</string>
+              <key>EXO_LIBP2P_NAMESPACE</key>
+              <string>{{ exo_namespace }}</string>
+            </dict>
+            <key>RunAtLoad</key>
+            <true/>
+            <key>KeepAlive</key>
+            <true/>
+            <key>StandardOutPath</key>
+            <string>{{ exo_home }}/.exo/logs/exo.stdout.log</string>
+            <key>StandardErrorPath</key>
+            <string>{{ exo_home }}/.exo/logs/exo.stderr.log</string>
+          </dict>
+          </plist>
+      notify: Перезапустить EXO
+
+    - name: Проверить, загружен ли сервис io.exo.daemon
+      become: true
+      ansible.builtin.command: launchctl print system/io.exo.daemon
+      register: exo_service
+      failed_when: false
+      changed_when: false
+
+    - name: Загрузить сервис io.exo.daemon
+      become: true
+      ansible.builtin.command: launchctl bootstrap system /Library/LaunchDaemons/io.exo.daemon.plist
+      when: exo_service.rc != 0
+
+  handlers:
+    - name: Перезапустить EXO
+      become: true
+      ansible.builtin.shell: |
+        launchctl bootout system/io.exo.daemon 2>/dev/null || true
+        launchctl bootstrap system /Library/LaunchDaemons/io.exo.daemon.plist
+        launchctl kickstart -k system/io.exo.daemon
