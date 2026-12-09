@@ -1,17 +1,13 @@
-# Пароли для ansible-vault: никогда не коммитить
 .vault_pass
 .vault_pass.txt
 *.pass
 
-# ВАЖНО: vault.yml коммитить только в зашифрованном виде (ansible-vault encrypt vault.yml).
-# Если он ещё не зашифрован, не делайте git add для него.
-
-# Ansible
 *.retry
 .ansible/
 
-# Система и редакторы
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
+
+nginx/
