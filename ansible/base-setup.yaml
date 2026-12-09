@@ -1,4 +1,4 @@
-# Настройка Mac Studio
+# Настройка SSH Mac Studio
 
 # ---------- Плей 1. Базовая настройка ----------
 - name: apple-cluster
@@ -55,7 +55,7 @@
       when: item.rc != 0
       no_log: true
 
-    - name: Заставить новых пользователей сменить пароль при первом входе
+    - name: Заставить новых admin сменить пароль при первом входе
       become: true
       ansible.builtin.command: >-
         pwpolicy -a {{ ansible_facts['user_id'] }} -p {{ vault_admin_password | quote }}
@@ -63,7 +63,10 @@
       loop: "{{ users_info.results }}"
       loop_control:
         label: "{{ item.item.name }}"
-      when: item.rc != 0 and item.item.name != ansible_facts['user_id']
+      when: >-
+        item.rc != 0
+        and (item.item.admin | default(false))
+        and item.item.name != ansible_facts['user_id']
       no_log: true
 
     - name: Создать домашние папки
@@ -101,6 +104,26 @@
       become: true
       ansible.builtin.command: "dseditgroup -o edit -a {{ item.item.name }} -t user {{ ssh_group }}"
       loop: "{{ membership.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.rc != 0
+
+    # macOS Remote Login ACL: без этой группы sshd принимает ключ и сразу рвёт сессию
+    # («Server accepts key»), если в Sharing → Remote Login выбран список пользователей.
+    - name: Проверить членство в com.apple.access_ssh
+      become: true
+      ansible.builtin.command: "dseditgroup -o checkmember -m {{ item.name }} com.apple.access_ssh"
+      loop: "{{ ssh_users }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: access_ssh_membership
+      failed_when: false
+      changed_when: false
+
+    - name: Добавить пользователей в com.apple.access_ssh
+      become: true
+      ansible.builtin.command: "dseditgroup -o edit -a {{ item.item.name }} -t user com.apple.access_ssh"
+      loop: "{{ access_ssh_membership.results }}"
       loop_control:
         label: "{{ item.item.name }}"
       when: item.rc != 0
@@ -143,6 +166,11 @@
     - name: Проверить, что Ansible-пользователь входит в группу SSH
       become: true
       ansible.builtin.command: "dseditgroup -o checkmember -m {{ ansible_facts['user_id'] }} {{ ssh_group }}"
+      changed_when: false
+
+    - name: Проверить, что Ansible-пользователь входит в com.apple.access_ssh
+      become: true
+      ansible.builtin.command: "dseditgroup -o checkmember -m {{ ansible_facts['user_id'] }} com.apple.access_ssh"
       changed_when: false
 
     - name: Записать drop-in с ограничениями и проверить sshd
