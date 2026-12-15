@@ -78,7 +78,7 @@ ansible-playbook base-setup.yaml --ask-vault-pass
 
 Плейбук идёт в три этапа:
 
-1. **Базовая настройка.** Вход по паролю: задаются имена машины, создаются пользователи и домашние папки, ключи кладутся в `authorized_keys`, пользователи добавляются в `econdata-users` и в `com.apple.access_ssh` (ACL Remote Login на macOS).
+1. **Базовая настройка.** Вход по паролю: задаются имена машины, создаются пользователи и домашние папки, ключи кладутся в `authorized_keys`, пользователи добавляются в `ssh-users` и в `com.apple.access_ssh`.
 2. **Проверка входа по ключу.** Если ключ не работает, дальше плейбук не идёт.
 3. **Ужесточение SSH.** Вход только по ключу, без root, доступ только для группы.
 
@@ -93,6 +93,12 @@ ansible-playbook base-setup.yaml --ask-vault-pass
 ansible-playbook exo-cluster.yaml --ask-vault-pass
 ```
 
-Плейбук идет блоками: preflight → system deps (Homebrew) → runtime deps / сборка от пользователя `inference` → RDMA (sudo) → LaunchDaemon. Процесс `io.exo.daemon` работает от `inference`. SSH и sudo по-прежнему от admin.
+Плейбук идет блоками: preflight → system deps → runtime deps / сборка от пользователя `inference` → RDMA (sudo) → LaunchDaemon. Процесс `io.exo.daemon` работает от `inference`. SSH и sudo по-прежнему от admin.
 
 Чтобы гарантировать одинаковую сборку на всех узлах, зафиксируйте коммит или тег в переменной `exo_version` в `ansible/exo-cluster.yaml`. Если RDMA-сеть пока настраивать не нужно, запускайте с `-e exo_configure_rdma_net=false`.
+
+### 3. Полный запуск
+
+```bash
+ansible-playbook base-setup.yaml exo-cluster.yaml --ask-vault-pass
+```

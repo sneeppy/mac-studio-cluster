@@ -42,32 +42,6 @@
       ansible.builtin.command: "xcode-select -s {{ xcode_developer_dir }}"
       when: (xcode_select_pre.stdout | trim) != xcode_developer_dir
 
-    # xcrun -find metal проходит и без компонента; нужен рабочий metal --version.
-    - name: Проверить Metal Toolchain
-      ansible.builtin.command: xcrun -sdk macosx metal --version
-      register: metal_check
-      failed_when: false
-      changed_when: false
-
-    - name: Скачать Metal Toolchain
-      become: true
-      ansible.builtin.command: xcodebuild -downloadComponent MetalToolchain
-      when: metal_check.rc != 0
-
-    - name: Повторно проверить Metal Toolchain
-      ansible.builtin.command: xcrun -sdk macosx metal --version
-      register: metal_check_after
-      failed_when: false
-      changed_when: false
-      when: metal_check.rc != 0
-
-    - name: Остановиться, если Metal Toolchain недоступен
-      ansible.builtin.fail:
-        msg: >-
-          metal не работает. Установите Xcode и выполните:
-          xcodebuild -downloadComponent MetalToolchain
-      when: metal_check.rc != 0 and (metal_check_after.rc | default(1) != 0)
-
     - name: Проверить, что пользователь {{ exo_user }} существует
       ansible.builtin.command: "dscl . -read /Users/{{ exo_user }} UniqueID"
       register: exo_user_info
@@ -80,6 +54,48 @@
           Пользователь {{ exo_user }} не найден. Сначала выполните base-setup.yaml
           (vault_ssh_users должен содержать {{ exo_user }}).
       when: exo_user_info.rc != 0
+
+    - name: Проверить Metal Toolchain от {{ exo_user }}
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: xcrun -sdk macosx metal --version
+      register: metal_check
+      failed_when: false
+      changed_when: false
+      environment:
+        HOME: "{{ exo_home }}"
+
+    - name: Установить Metal Toolchain для {{ exo_user }}
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        xcrun --kill-cache
+        xcodebuild -downloadComponent MetalToolchain
+        xcodebuild -showComponent MetalToolchain
+      environment:
+        HOME: "{{ exo_home }}"
+      when: metal_check.rc != 0
+
+    - name: Повторно проверить Metal Toolchain от {{ exo_user }}
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: xcrun -sdk macosx metal --version
+      register: metal_check_after
+      failed_when: false
+      changed_when: false
+      environment:
+        HOME: "{{ exo_home }}"
+      when: metal_check.rc != 0
+
+    - name: Остановиться, если Metal Toolchain недоступен для {{ exo_user }}
+      ansible.builtin.fail:
+        msg: >-
+          metal не работает у {{ exo_user }}.
+          stderr: {{ metal_check_after.stderr | default(metal_check.stderr) | default('') }}
+          Выполните от {{ exo_user }}:
+          xcodebuild -downloadComponent MetalToolchain && xcodebuild -showComponent MetalToolchain
+      when: metal_check.rc != 0 and (metal_check_after.rc | default(1) != 0)
 
     # ---------- 1. System deps ----------
 
@@ -137,19 +153,46 @@
       ansible.builtin.command: "xcode-select -s {{ xcode_developer_dir }}"
       when: (xcode_select_path.stdout | trim) != xcode_developer_dir
 
-    - name: Проверить Metal после Homebrew
+    - name: Проверить Metal после Homebrew от {{ exo_user }}
+      become: true
+      become_user: "{{ exo_user }}"
       ansible.builtin.command: xcrun -sdk macosx metal --version
       register: metal_after_brew
       failed_when: false
       changed_when: false
+      environment:
+        HOME: "{{ exo_home }}"
+
+    - name: Обновить mapping Metal для {{ exo_user }} после Homebrew
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        xcrun --kill-cache
+        xcodebuild -downloadComponent MetalToolchain
+        xcodebuild -showComponent MetalToolchain
+      environment:
+        HOME: "{{ exo_home }}"
+      when: metal_after_brew.rc != 0
+
+    - name: Повторно проверить Metal после Homebrew от {{ exo_user }}
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: xcrun -sdk macosx metal --version
+      register: metal_after_brew_recheck
+      failed_when: false
+      changed_when: false
+      environment:
+        HOME: "{{ exo_home }}"
+      when: metal_after_brew.rc != 0
 
     - name: Остановиться, если Metal недоступен после Homebrew
       ansible.builtin.fail:
         msg: >-
-          metal не работает после Homebrew
+          metal не работает у {{ exo_user }} после Homebrew
           (xcode-select={{ xcode_select_path.stdout | trim }}).
-          Проверьте: xcrun -sdk macosx metal --version
-      when: metal_after_brew.rc != 0
+          stderr: {{ metal_after_brew_recheck.stderr | default(metal_after_brew.stderr) | default('') }}
+      when: metal_after_brew.rc != 0 and (metal_after_brew_recheck.rc | default(1) != 0)
 
     # ---------- 2. Runtime deps ----------
 
