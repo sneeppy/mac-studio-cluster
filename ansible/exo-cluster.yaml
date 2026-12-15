@@ -9,7 +9,7 @@
     exo_home: "/Users/{{ exo_user }}"
     exo_dir: "{{ exo_home }}/exo"
     exo_repo: "https://github.com/exo-explore/exo.git"
-    exo_version: "fd707de30b42db4211d15da96b9052e1dc280ed1"
+    exo_version: "a60b95698ca81737d367443674dd5563cbc9559b"
     exo_namespace: "mac-studio-cluster"
     exo_configure_rdma_net: true
     exo_force_rebuild: false
@@ -294,7 +294,7 @@
     - name: Установить Python-зависимости EXO
       become: true
       become_user: "{{ exo_user }}"
-      ansible.builtin.command: /opt/homebrew/bin/uv sync
+      ansible.builtin.command: /opt/homebrew/bin/uv sync --extra mlx
       args:
         chdir: "{{ exo_dir }}"
       environment:
