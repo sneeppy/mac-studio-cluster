@@ -15,6 +15,7 @@
     exo_force_rebuild: false
     exo_install_macmon: true
     exo_path: "{{ exo_home }}/.cargo/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    xcode_developer_dir: /Applications/Xcode.app/Contents/Developer
     ansible_become_password: "{{ vault_admin_password }}"
     ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
 
@@ -89,6 +90,31 @@
       environment:
         PATH: "{{ exo_path }}"
       when: node_pkg.rc != 0
+
+    # Homebrew / CLT часто сбрасывают xcode-select на CommandLineTools — без metal uv sync падает.
+    - name: Проверить активный developer directory
+      ansible.builtin.command: xcode-select -p
+      register: xcode_select_path
+      changed_when: false
+
+    - name: Вернуть xcode-select на полный Xcode
+      become: true
+      ansible.builtin.command: "xcode-select -s {{ xcode_developer_dir }}"
+      when: (xcode_select_path.stdout | trim) != xcode_developer_dir
+
+    - name: Проверить Metal после Homebrew
+      ansible.builtin.command: xcrun -find metal
+      register: metal_after_brew
+      failed_when: false
+      changed_when: false
+
+    - name: Остановиться, если Metal недоступен после Homebrew
+      ansible.builtin.fail:
+        msg: >-
+          metal не найден (xcode-select={{ xcode_select_path.stdout | trim }}).
+          Нужен полный Xcode и при необходимости:
+          xcodebuild -downloadComponent MetalToolchain
+      when: metal_after_brew.rc != 0
 
     # ---------- 2. Runtime deps ----------
 
