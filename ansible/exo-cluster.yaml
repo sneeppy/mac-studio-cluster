@@ -52,8 +52,6 @@
         path: /opt/homebrew/bin/brew
       register: brew_stat
 
-    # install.sh в NONINTERACTIVE требует sudo -n либо SUDO_ASKPASS (-A).
-    # become: true (root) нельзя — Homebrew отказывается ставиться от root.
     - name: Установить Homebrew
       ansible.builtin.shell: |
         set -euo pipefail
