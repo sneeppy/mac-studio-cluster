@@ -19,7 +19,7 @@ ansible/
 - В `~/.ssh/config` управляющей машины описан хост с именем из `inventory.ini`, например:
 
   ```
-  Host mac-studio-1
+  Host mac-studio-n
       HostName <ip address>
       User <username>
   ```
@@ -43,15 +43,6 @@ ansible/
    sudo xcodebuild -license accept
    sudo xcodebuild -runFirstLaunch
    ```
-
-Проверка:
-
-```bash
-xcrun -find metal
-python3 --version
-```
-
-Команда `xcrun -find metal` должна вывести путь к компилятору Metal. Если Xcode просит отдельный компонент, выполните `xcodebuild -downloadComponent MetalToolchain` и повторите проверку.
 
 ### 2. Remote Login
 

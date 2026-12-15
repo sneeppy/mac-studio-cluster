@@ -22,16 +22,51 @@
   tasks:
     # ---------- 0. Preflight ----------
 
+    - name: Проверить, что Xcode установлен
+      ansible.builtin.stat:
+        path: "{{ xcode_developer_dir }}"
+      register: xcode_app
+
+    - name: Остановиться, если нет Xcode.app
+      ansible.builtin.fail:
+        msg: "Не найден {{ xcode_developer_dir }}. Установите Xcode из App Store."
+      when: not xcode_app.stat.exists
+
+    - name: Проверить активный developer directory (preflight)
+      ansible.builtin.command: xcode-select -p
+      register: xcode_select_pre
+      changed_when: false
+
+    - name: Выбрать полный Xcode в xcode-select
+      become: true
+      ansible.builtin.command: "xcode-select -s {{ xcode_developer_dir }}"
+      when: (xcode_select_pre.stdout | trim) != xcode_developer_dir
+
+    # xcrun -find metal проходит и без компонента; нужен рабочий metal --version.
     - name: Проверить Metal Toolchain
-      ansible.builtin.command: xcrun -find metal
+      ansible.builtin.command: xcrun -sdk macosx metal --version
       register: metal_check
       failed_when: false
       changed_when: false
 
-    - name: Остановиться, если нет Xcode
-      ansible.builtin.fail:
-        msg: "Metal Toolchain не найден. Установите Xcode."
+    - name: Скачать Metal Toolchain
+      become: true
+      ansible.builtin.command: xcodebuild -downloadComponent MetalToolchain
       when: metal_check.rc != 0
+
+    - name: Повторно проверить Metal Toolchain
+      ansible.builtin.command: xcrun -sdk macosx metal --version
+      register: metal_check_after
+      failed_when: false
+      changed_when: false
+      when: metal_check.rc != 0
+
+    - name: Остановиться, если Metal Toolchain недоступен
+      ansible.builtin.fail:
+        msg: >-
+          metal не работает. Установите Xcode и выполните:
+          xcodebuild -downloadComponent MetalToolchain
+      when: metal_check.rc != 0 and (metal_check_after.rc | default(1) != 0)
 
     - name: Проверить, что пользователь {{ exo_user }} существует
       ansible.builtin.command: "dscl . -read /Users/{{ exo_user }} UniqueID"
@@ -103,7 +138,7 @@
       when: (xcode_select_path.stdout | trim) != xcode_developer_dir
 
     - name: Проверить Metal после Homebrew
-      ansible.builtin.command: xcrun -find metal
+      ansible.builtin.command: xcrun -sdk macosx metal --version
       register: metal_after_brew
       failed_when: false
       changed_when: false
@@ -111,9 +146,9 @@
     - name: Остановиться, если Metal недоступен после Homebrew
       ansible.builtin.fail:
         msg: >-
-          metal не найден (xcode-select={{ xcode_select_path.stdout | trim }}).
-          Нужен полный Xcode и при необходимости:
-          xcodebuild -downloadComponent MetalToolchain
+          metal не работает после Homebrew
+          (xcode-select={{ xcode_select_path.stdout | trim }}).
+          Проверьте: xcrun -sdk macosx metal --version
       when: metal_after_brew.rc != 0
 
     # ---------- 2. Runtime deps ----------
