@@ -25,132 +25,140 @@
           Defaults:econdata lecture=never
           Defaults:econdata !requiretty
 
-    - name: Прочитать текущие имена машины
-      ansible.builtin.command: "scutil --get {{ item }}"
-      loop:
-        - ComputerName
-        - LocalHostName
-        - HostName
-      register: host_names
-      failed_when: false
-      changed_when: false
-
     - name: Задать имена машины, если они отличаются
       become: true
-      ansible.builtin.command: "scutil --set {{ item.item }} {{ inventory_hostname }}"
-      loop: "{{ host_names.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-      when: item.stdout | default('') != inventory_hostname
-
-    - name: Проверить, существуют ли пользователи
-      ansible.builtin.command: "dscl . -read /Users/{{ item.name }}"
-      loop: "{{ ssh_users }}"
-      loop_control:
-        label: "{{ item.name }}"
-      register: users_info
-      failed_when: users_info.rc not in [0, 56]
-      changed_when: false
+      ansible.builtin.shell: |
+        set -euo pipefail
+        target={{ inventory_hostname | quote }}
+        for key in ComputerName LocalHostName HostName; do
+          current="$(scutil --get "$key" 2>/dev/null || true)"
+          if [ "$current" != "$target" ]; then
+            scutil --set "$key" "$target"
+            echo "SET $key"
+          fi
+        done
+      args:
+        executable: /bin/bash
+      register: host_names_sync
+      changed_when: "'SET' in host_names_sync.stdout"
 
     - name: Создать недостающих пользователей
       become: true
-      ansible.builtin.command: >-
-        sysadminctl -addUser {{ item.item.name }}
-        -fullName {{ item.item.full_name | quote }}
-        -password {{ item.item.password | quote }}
-        {{ '-admin' if item.item.admin | default(false) else '' }}
-        -adminUser {{ ansible_facts['user_id'] }}
-        -adminPassword {{ vault_admin_password | quote }}
-      loop: "{{ users_info.results }}"
-      loop_control:
-        label: "{{ item.item.name }}"
-      when: item.rc != 0
-      no_log: true
-
-    - name: Заставить новых admin сменить пароль при первом входе
-      become: true
-      ansible.builtin.command: >-
-        pwpolicy -a {{ ansible_facts['user_id'] }} -p {{ vault_admin_password | quote }}
-        -u {{ item.item.name }} -setpolicy "newPasswordRequired=1"
-      loop: "{{ users_info.results }}"
-      loop_control:
-        label: "{{ item.item.name }}"
-      when: >-
-        item.rc != 0
-        and (item.item.admin | default(false))
-        and item.item.name != ansible_facts['user_id']
+      ansible.builtin.shell: |
+        set -euo pipefail
+        admin_user={{ ansible_facts['user_id'] | quote }}
+        admin_pass={{ vault_admin_password | quote }}
+        {% for u in ssh_users %}
+        if ! dscl . -read /Users/{{ u.name | quote }} >/dev/null 2>&1; then
+          sysadminctl -addUser {{ u.name | quote }} \
+            -fullName {{ u.full_name | quote }} \
+            -password {{ u.password | quote }} \
+            {% if u.admin | default(false) %}-admin \{% endif %}
+            -adminUser "$admin_user" \
+            -adminPassword "$admin_pass"
+          echo "CREATED {{ u.name }}"
+          {% if (u.admin | default(false)) and (u.name != ansible_facts['user_id']) %}
+          pwpolicy -a "$admin_user" -p "$admin_pass" \
+            -u {{ u.name | quote }} -setpolicy "newPasswordRequired=1"
+          echo "PWPOLICY {{ u.name }}"
+          {% endif %}
+        fi
+        {% endfor %}
+      args:
+        executable: /bin/bash
+      register: users_sync
+      changed_when: "'CREATED' in users_sync.stdout"
       no_log: true
 
     - name: Создать домашние папки
       become: true
-      ansible.builtin.command: "createhomedir -c -u {{ item.name }}"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        {% for u in ssh_users %}
+        if [ ! -d /Users/{{ u.name | quote }} ]; then
+          createhomedir -c -u {{ u.name | quote }}
+          echo "CREATED {{ u.name }}"
+        fi
+        {% endfor %}
       args:
-        creates: "/Users/{{ item.name }}"
-      loop: "{{ ssh_users }}"
-      loop_control:
-        label: "{{ item.name }}"
-
-    - name: Проверить, есть ли группа SSH
-      become: true
-      ansible.builtin.command: "dscl . -read /Groups/{{ ssh_group }}"
-      register: group_info
-      failed_when: group_info.rc not in [0, 56]
-      changed_when: false
+        executable: /bin/bash
+      register: create_homes
+      changed_when: "'CREATED' in create_homes.stdout"
 
     - name: Создать группу SSH, если её нет
       become: true
-      ansible.builtin.command: 'dseditgroup -o create -r "{{ ssh_group_display }}" {{ ssh_group }}'
-      when: group_info.rc != 0
+      ansible.builtin.shell: |
+        set -euo pipefail
+        if ! dscl . -read /Groups/{{ ssh_group | quote }} >/dev/null 2>&1; then
+          dseditgroup -o create -r {{ ssh_group_display | quote }} {{ ssh_group | quote }}
+          echo "CREATED {{ ssh_group }}"
+        fi
+      args:
+        executable: /bin/bash
+      register: ssh_group_create
+      changed_when: "'CREATED' in ssh_group_create.stdout"
 
-    - name: Проверить членство пользователей в группе
+    - name: Синхронизировать пользователей в группе
       become: true
-      ansible.builtin.command: "dseditgroup -o checkmember -m {{ item.name }} {{ ssh_group }}"
-      loop: "{{ ssh_users }}"
-      loop_control:
-        label: "{{ item.name }}"
-      register: membership
-      failed_when: false
-      changed_when: false
+      ansible.builtin.shell: |
+        set -euo pipefail
+        {% for u in ssh_users %}
+        if ! dseditgroup -o checkmember -m {{ u.name | quote }} {{ ssh_group | quote }} >/dev/null 2>&1; then
+          dseditgroup -o edit -a {{ u.name | quote }} -t user {{ ssh_group | quote }}
+          echo "ADDED {{ u.name }}"
+        fi
+        {% endfor %}
+      args:
+        executable: /bin/bash
+      register: ssh_group_sync
+      changed_when: "'ADDED' in ssh_group_sync.stdout"
 
-    - name: Добавить пользователей в группу SSH
+    - name: Синхронизировать пользователей в com.apple.access_ssh
       become: true
-      ansible.builtin.command: "dseditgroup -o edit -a {{ item.item.name }} -t user {{ ssh_group }}"
-      loop: "{{ membership.results }}"
-      loop_control:
-        label: "{{ item.item.name }}"
-      when: item.rc != 0
-
-    # macOS Remote Login ACL: без этой группы sshd принимает ключ и сразу рвёт сессию
-    # («Server accepts key»), если в Sharing → Remote Login выбран список пользователей.
-    - name: Проверить членство в com.apple.access_ssh
-      become: true
-      ansible.builtin.command: "dseditgroup -o checkmember -m {{ item.name }} com.apple.access_ssh"
-      loop: "{{ ssh_users }}"
-      loop_control:
-        label: "{{ item.name }}"
-      register: access_ssh_membership
-      failed_when: false
-      changed_when: false
-
-    - name: Добавить пользователей в com.apple.access_ssh
-      become: true
-      ansible.builtin.command: "dseditgroup -o edit -a {{ item.item.name }} -t user com.apple.access_ssh"
-      loop: "{{ access_ssh_membership.results }}"
-      loop_control:
-        label: "{{ item.item.name }}"
-      when: item.rc != 0
+      ansible.builtin.shell: |
+        set -euo pipefail
+        {% for u in ssh_users %}
+        if ! dseditgroup -o checkmember -m {{ u.name | quote }} com.apple.access_ssh >/dev/null 2>&1; then
+          dseditgroup -o edit -a {{ u.name | quote }} -t user com.apple.access_ssh
+          echo "ADDED {{ u.name }}"
+        fi
+        {% endfor %}
+      args:
+        executable: /bin/bash
+      register: access_ssh_sync
+      changed_when: "'ADDED' in access_ssh_sync.stdout"
 
     - name: Положить публичные ключи в authorized_keys
       become: true
-      ansible.posix.authorized_key:
-        user: "{{ item.0.name }}"
-        key: "{{ item.1 }}"
-        key_options: "{{ item.0.key_options | default(omit) }}"
-        manage_dir: true
-        state: present
-      loop: "{{ ssh_users | subelements('public_keys') }}"
-      loop_control:
-        label: "{{ item.0.name }}"
+      ansible.builtin.shell: |
+        set -euo pipefail
+        {% for u in ssh_users %}
+        home="/Users/{{ u.name }}"
+        ssh_dir="$home/.ssh"
+        auth="$ssh_dir/authorized_keys"
+        mkdir -p "$ssh_dir"
+        chmod 700 "$ssh_dir"
+        touch "$auth"
+        chmod 600 "$auth"
+        {% for key in u.public_keys %}
+        {% if u.key_options is defined and u.key_options %}
+        line={{ (u.key_options ~ ' ' ~ key) | tojson }}
+        {% else %}
+        line={{ key | tojson }}
+        {% endif %}
+        if ! grep -qxF -- "$line" "$auth" 2>/dev/null; then
+          printf '%s\n' "$line" >> "$auth"
+          echo "ADDED_KEY {{ u.name }}"
+        fi
+        {% endfor %}
+        chown -R {{ u.name | quote }}:staff "$ssh_dir"
+        chmod 700 "$ssh_dir"
+        chmod 600 "$auth"
+        {% endfor %}
+      args:
+        executable: /bin/bash
+      register: auth_keys_sync
+      changed_when: "'ADDED_KEY' in auth_keys_sync.stdout"
 
 
 # ---------- Плей 2. Проверка входа ТОЛЬКО ПО КЛЮЧУ ----------
