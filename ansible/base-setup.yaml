@@ -179,7 +179,6 @@
 # ---------- Плей 3. Ужесточение SSH ----------
 - name: ssh-config
   hosts: mac-studios
-  serial: 1
   vars_files:
     - vault.yml
   vars:
