@@ -102,3 +102,5 @@ ansible-playbook exo-cluster.yaml --ask-vault-pass
 ```bash
 ansible-playbook base-setup.yaml exo-cluster.yaml --ask-vault-pass
 ```
+
+При смене ip - rm -rf ~/.ansible/cp/
