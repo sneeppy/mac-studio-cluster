@@ -268,6 +268,22 @@
 
     # ---------- 3. App build ----------
 
+    - name: Проверить, есть ли репозиторий EXO
+      ansible.builtin.stat:
+        path: "{{ exo_dir }}/.git"
+      register: exo_git_dir
+
+    - name: Прочитать текущий HEAD EXO
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: git rev-parse HEAD
+      args:
+        chdir: "{{ exo_dir }}"
+      register: exo_head_before
+      failed_when: false
+      changed_when: false
+      when: exo_git_dir.stat.exists
+
     - name: Клонировать / обновить репозиторий EXO
       become: true
       become_user: "{{ exo_user }}"
@@ -275,14 +291,41 @@
         repo: "{{ exo_repo }}"
         dest: "{{ exo_dir }}"
         version: "{{ exo_version }}"
-        force: false
+        # force при рассинхроне: иначе грязное дерево может оставить старый commit
+        force: "{{ (not exo_git_dir.stat.exists) or ((exo_head_before.stdout | default('') | trim) != exo_version) }}"
       register: exo_git
       notify: Перезапустить EXO
+
+    - name: Проверить HEAD после обновления
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: git rev-parse HEAD
+      args:
+        chdir: "{{ exo_dir }}"
+      register: exo_head_after
+      changed_when: false
+
+    - name: Остановиться, если HEAD не совпал с exo_version
+      ansible.builtin.fail:
+        msg: >-
+          EXO HEAD {{ exo_head_after.stdout | trim }} != exo_version {{ exo_version }}.
+          Проверьте доступ к {{ exo_repo }} и права на {{ exo_dir }}.
+      when: (exo_head_after.stdout | trim) != exo_version
 
     - name: Проверить наличие .venv
       ansible.builtin.stat:
         path: "{{ exo_dir }}/.venv"
       register: exo_venv
+
+    - name: Нужен ли rebuild EXO
+      ansible.builtin.set_fact:
+        exo_needs_rebuild: >-
+          {{
+            exo_git.changed
+            or not exo_venv.stat.exists
+            or (exo_force_rebuild | bool)
+            or ((exo_head_before.stdout | default('') | trim) != exo_version)
+          }}
 
     - name: Собрать дашборд EXO
       become: true
@@ -293,7 +336,8 @@
       environment:
         HOME: "{{ exo_home }}"
         PATH: "{{ exo_path }}"
-      when: exo_git.changed or not exo_venv.stat.exists or exo_force_rebuild
+      when: exo_needs_rebuild | bool
+      notify: Перезапустить EXO
 
     - name: Установить Python-зависимости EXO
       become: true
@@ -304,7 +348,8 @@
       environment:
         HOME: "{{ exo_home }}"
         PATH: "{{ exo_path }}"
-      when: exo_git.changed or not exo_venv.stat.exists or exo_force_rebuild
+      when: exo_needs_rebuild | bool
+      notify: Перезапустить EXO
 
     # ---------- 4. Host network ----------
 
