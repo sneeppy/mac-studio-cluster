@@ -50,6 +50,7 @@
         admin_pass={{ vault_admin_password | quote }}
         {% for u in ssh_users %}
         if ! dscl . -read /Users/{{ u.name | quote }} >/dev/null 2>&1; then
+          {% if u.password is defined %}
           sysadminctl -addUser {{ u.name | quote }} \
             -fullName {{ u.full_name | quote }} \
             -password {{ u.password | quote }} \
@@ -61,6 +62,10 @@
           pwpolicy -a "$admin_user" -p "$admin_pass" \
             -u {{ u.name | quote }} -setpolicy "newPasswordRequired=1"
           echo "PWPOLICY {{ u.name }}"
+          {% endif %}
+          {% else %}
+          echo "FAIL {{ u.name }}: no password in vault" >&2
+          exit 1
           {% endif %}
         fi
         {% endfor %}
