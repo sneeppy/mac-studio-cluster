@@ -317,12 +317,26 @@
         path: "{{ exo_dir }}/.venv"
       register: exo_venv
 
+    - name: Проверить, что окружение EXO рабочее
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: "{{ exo_dir }}/.venv/bin/python -c 'import exo.main, mlx.core'"
+      args:
+        chdir: "{{ exo_dir }}"
+      environment:
+        HOME: "{{ exo_home }}"
+      register: exo_venv_check
+      failed_when: false
+      changed_when: false
+      when: exo_venv.stat.exists
+
     - name: Нужен ли rebuild EXO
       ansible.builtin.set_fact:
         exo_needs_rebuild: >-
           {{
             exo_git.changed
             or not exo_venv.stat.exists
+            or (exo_venv_check.rc | default(1)) != 0
             or (exo_force_rebuild | bool)
             or ((exo_head_before.stdout | default('') | trim) != exo_version)
           }}
