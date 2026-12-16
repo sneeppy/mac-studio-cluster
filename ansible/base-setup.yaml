@@ -13,6 +13,18 @@
     ansible_become_password: "{{ vault_admin_password }}"
 
   tasks:
+    - name: Настроить sudo для Ansible
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/econdata-ansible
+        owner: root
+        group: wheel
+        mode: "0440"
+        validate: "visudo -cf %s"
+        content: |
+          Defaults:econdata lecture=never
+          Defaults:econdata !requiretty
+
     - name: Прочитать текущие имена машины
       ansible.builtin.command: "scutil --get {{ item }}"
       loop:
