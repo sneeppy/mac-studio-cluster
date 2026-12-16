@@ -252,11 +252,15 @@
     - name: Установить macmon (мониторинг, рекомендованный форк)
       become: true
       become_user: "{{ exo_user }}"
-      ansible.builtin.command: >-
-        {{ exo_home }}/.cargo/bin/cargo install --git https://github.com/vladkens/macmon
-        --rev a1cd06b6cc0d5e61db24fd8832e74cd992097a7d macmon
+      ansible.builtin.shell: |
+        set -euo pipefail
+        ulimit -n 65536
+        export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+        "{{ exo_home }}/.cargo/bin/cargo" install --git https://github.com/vladkens/macmon \
+          --rev a1cd06b6cc0d5e61db24fd8832e74cd992097a7d macmon
       args:
         creates: "{{ exo_home }}/.cargo/bin/macmon"
+        executable: /bin/bash
       environment:
         HOME: "{{ exo_home }}"
         PATH: "{{ exo_path }}"
