@@ -341,6 +341,24 @@
             or ((exo_head_before.stdout | default('') | trim) != exo_version)
           }}
 
+    # uv sync сверяет только метаданные: битый .venv он не чинит, поэтому собираем заново
+    - name: Остановить EXO перед пересозданием окружения
+      become: true
+      ansible.builtin.command: launchctl bootout system/io.exo.daemon
+      register: exo_bootout
+      failed_when: false
+      changed_when: exo_bootout.rc == 0
+      when: exo_venv.stat.exists and (exo_venv_check.rc | default(0)) != 0
+
+    - name: Удалить сломанное окружение EXO
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.file:
+        path: "{{ exo_dir }}/.venv"
+        state: absent
+      when: exo_venv.stat.exists and (exo_venv_check.rc | default(0)) != 0
+      notify: Перезапустить EXO
+
     - name: Собрать дашборд EXO
       become: true
       become_user: "{{ exo_user }}"
@@ -364,6 +382,17 @@
         PATH: "{{ exo_path }}"
       when: exo_needs_rebuild | bool
       notify: Перезапустить EXO
+
+    - name: Проверить окружение EXO после сборки
+      become: true
+      become_user: "{{ exo_user }}"
+      ansible.builtin.command: "{{ exo_dir }}/.venv/bin/python -c 'import exo.main, mlx.core'"
+      args:
+        chdir: "{{ exo_dir }}"
+      environment:
+        HOME: "{{ exo_home }}"
+      changed_when: false
+      when: exo_needs_rebuild | bool
 
     # ---------- 4. Host network ----------
 
