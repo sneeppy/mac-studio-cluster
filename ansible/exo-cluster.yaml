@@ -471,6 +471,9 @@
               <string>{{ exo_path }}</string>
               <key>EXO_LIBP2P_NAMESPACE</key>
               <string>{{ exo_namespace }}</string>
+              <!-- mlx из git несёт дату сборки в build id: без override ноды, собранные в разные дни, не соединяются -->
+              <key>EXO_BUILD_ID</key>
+              <string>{{ exo_version }}</string>
             </dict>
             <key>RunAtLoad</key>
             <true/>
