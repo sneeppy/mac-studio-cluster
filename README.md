@@ -57,7 +57,7 @@ sudo systemsetup -getremotelogin
 
 ### 3. Включение RDMA
 
-Нужна macOS 26.2+ (одинаковая версия на всех узлах) и кабели Thunderbolt 5 (не используйте порт TB5 рядом с Ethernet).
+Нужна macOS 26.2+ (одинаковая версия на всех узлах) и кабели Thunderbolt 5.
 
 1. Выключите Mac, затем зажмите кнопку питания на 10 секунд → **Options** (Recovery Mode).
 2. Откройте **Utilities → Terminal** и выполните:

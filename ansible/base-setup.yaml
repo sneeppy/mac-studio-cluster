@@ -181,6 +181,25 @@
       register: macos_autoupdate
       changed_when: "'SET' in macos_autoupdate.stdout"
 
+    # Спящая нода выпадает из кластера EXO, хотя SSH (TCPKeepAlive) продолжает отвечать
+    - name: Запретить сон
+      become: true
+      ansible.builtin.shell: |
+        set -euo pipefail
+        current="$(pmset -g)"
+        for kv in sleep=0 disksleep=0 powernap=0 autorestart=1; do
+          key="${kv%=*}"; want="${kv#*=}"
+          have="$(awk -v k="$key" '$1 == k {print $2}' <<<"$current")"
+          if [ "$have" != "$want" ]; then
+            pmset -a "$key" "$want"
+            echo "SET $key=$want"
+          fi
+        done
+      args:
+        executable: /bin/bash
+      register: pmset_sync
+      changed_when: "'SET' in pmset_sync.stdout"
+
     - name: Узнать сборку macOS
       ansible.builtin.command: sw_vers -buildVersion
       register: macos_build
