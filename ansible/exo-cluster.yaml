@@ -142,7 +142,6 @@
         PATH: "{{ exo_path }}"
       when: node_pkg.rc != 0
 
-    # Homebrew / CLT часто сбрасывают xcode-select на CommandLineTools — без metal uv sync падает.
     - name: Проверить активный developer directory
       ansible.builtin.command: xcode-select -p
       register: xcode_select_path
@@ -291,7 +290,6 @@
         repo: "{{ exo_repo }}"
         dest: "{{ exo_dir }}"
         version: "{{ exo_version }}"
-        # force при рассинхроне: иначе грязное дерево может оставить старый commit
         force: "{{ (not exo_git_dir.stat.exists) or ((exo_head_before.stdout | default('') | trim) != exo_version) }}"
       register: exo_git
       notify: Перезапустить EXO
@@ -341,7 +339,6 @@
             or ((exo_head_before.stdout | default('') | trim) != exo_version)
           }}
 
-    # uv sync сверяет только метаданные: битый .venv он не чинит, поэтому собираем заново
     - name: Остановить EXO перед пересозданием окружения
       become: true
       ansible.builtin.command: launchctl bootout system/io.exo.daemon

@@ -165,6 +165,35 @@
       register: auth_keys_sync
       changed_when: "'ADDED_KEY' in auth_keys_sync.stdout"
 
+    - name: Отключить автоустановку обновлений macOS
+      become: true
+      ansible.builtin.shell: |
+        set -euo pipefail
+        plist=/Library/Preferences/com.apple.SoftwareUpdate
+        for key in AutomaticallyInstallMacOSUpdates CriticalUpdateInstall; do
+          if [ "$(defaults read "$plist" "$key" 2>/dev/null || true)" != "0" ]; then
+            defaults write "$plist" "$key" -bool false
+            echo "SET $key"
+          fi
+        done
+      args:
+        executable: /bin/bash
+      register: macos_autoupdate
+      changed_when: "'SET' in macos_autoupdate.stdout"
+
+    - name: Узнать сборку macOS
+      ansible.builtin.command: sw_vers -buildVersion
+      register: macos_build
+      changed_when: false
+
+    - name: Предупредить, если сборки macOS на нодах различаются
+      run_once: true
+      vars:
+        macos_builds: "{{ dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars, ['macos_build', 'stdout']))) }}"
+      ansible.builtin.debug:
+        msg: "Сборки macOS различаются: {{ macos_builds }}. Выровнять: ansible-playbook macos-update.yaml"
+      when: macos_builds.values() | list | unique | length > 1
+
 
 # ---------- Плей 2. Проверка входа ТОЛЬКО ПО КЛЮЧУ ----------
 - name: Проверка входа по ключу

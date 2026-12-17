@@ -1,0 +1,72 @@
+- name: Обновление macOS
+  hosts: mac-studios
+  serial: 1
+  vars_files:
+    - vault.yml
+  vars:
+    macos_target_build: "26B131"
+    ansible_become_password: "{{ vault_admin_password }}"
+    ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
+
+  tasks:
+    - name: Узнать текущую сборку macOS
+      ansible.builtin.command: sw_vers -buildVersion
+      register: macos_build
+      changed_when: false
+
+    - name: Обновить ноду
+      when: macos_build.stdout != macos_target_build
+      block:
+        - name: Найти обновление до нужной сборки
+          ansible.builtin.shell: |
+            set -o pipefail
+            softwareupdate -l 2>&1 | sed -n 's/^\* Label: \(.*-{{ macos_target_build }}\)$/\1/p' | head -n1
+          args:
+            executable: /bin/bash
+          register: macos_label
+          changed_when: false
+          failed_when: macos_label.stdout == ""
+
+        - name: Установить обновление и перезагрузить
+          become: true
+          ansible.builtin.command:
+            argv:
+              - softwareupdate
+              - --install
+              - "{{ macos_label.stdout }}"
+              - --agree-to-license
+              - --restart
+              - --user
+              - "{{ ansible_facts['user_id'] }}"
+              - --stdinpass
+            stdin: "{{ vault_admin_password }}"
+          no_log: true
+          async: 7200
+          poll: 0
+
+        - name: Дождаться начала перезагрузки
+          ansible.builtin.wait_for:
+            host: "{{ ansible_facts['default_ipv4']['address'] }}"
+            port: 22
+            state: stopped
+            sleep: 5
+            timeout: 7200
+          delegate_to: localhost
+
+        - name: Дождаться, пока нода вернётся
+          ansible.builtin.wait_for_connection:
+            delay: 60
+            sleep: 15
+            timeout: 3600
+
+        - name: Проверить сборку после обновления
+          ansible.builtin.command: sw_vers -buildVersion
+          register: macos_build_after
+          changed_when: false
+          failed_when: macos_build_after.stdout != macos_target_build
+
+        - name: Проверить, что RDMA включён
+          ansible.builtin.command: rdma_ctl status
+          register: rdma_after
+          changed_when: false
+          failed_when: "'enabled' not in rdma_after.stdout"
