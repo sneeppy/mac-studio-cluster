@@ -8,8 +8,8 @@
     exo_user: inference
     exo_home: "/Users/{{ exo_user }}"
     exo_dir: "{{ exo_home }}/exo"
-    exo_repo: "https://github.com/exo-explore/exo.git"
-    exo_version: "a60b95698ca81737d367443674dd5563cbc9559b"
+    exo_repo: "https://github.com/sneeppy/exo.git"
+    exo_version: "96349e7e424166a90b0170674e9a60e0205bc02d"
     exo_namespace: "mac-studio-cluster"
     exo_configure_rdma_net: true
     exo_force_rebuild: false
