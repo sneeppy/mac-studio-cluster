@@ -181,20 +181,26 @@
       register: macos_autoupdate
       changed_when: "'SET' in macos_autoupdate.stdout"
 
-    # Спящая нода выпадает из кластера EXO, хотя SSH (TCPKeepAlive) продолжает отвечать
     - name: Запретить сон
       become: true
       ansible.builtin.shell: |
         set -euo pipefail
         current="$(pmset -g)"
-        for kv in sleep=0 disksleep=0 powernap=0 autorestart=1; do
-          key="${kv%=*}"; want="${kv#*=}"
-          have="$(awk -v k="$key" '$1 == k {print $2}' <<<"$current")"
+        changed=0
+        # настройка:имя_в_выводе_pmset_-g:значение
+        for spec in sleep:sleep:0 disksleep:disksleep:0 powernap:powernap:0 autorestart:autorestart:1 disablesleep:SleepDisabled:1; do
+          IFS=: read -r key shown want <<<"$spec"
+          have="$(awk -v k="$shown" '$1 == k {print $2}' <<<"$current")"
           if [ "$have" != "$want" ]; then
             pmset -a "$key" "$want"
             echo "SET $key=$want"
+            changed=1
           fi
         done
+        # Полностью разбудить ноду, если она застряла в цикле Maintenance Sleep
+        if [ "$changed" = 1 ]; then
+          caffeinate -u -t 5
+        fi
       args:
         executable: /bin/bash
       register: pmset_sync
