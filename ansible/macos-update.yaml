@@ -1,10 +1,86 @@
+# ---------- Плей 1. Выбор целевой сборки ----------
+- name: Выбрать сборку macOS для всех узлов
+  hosts: mac-studios
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    macos_target_build: latest
+    ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
+
+  tasks:
+    - name: Узнать текущую версию macOS
+      ansible.builtin.command: sw_vers -productVersion
+      register: macos_version
+      changed_when: false
+
+    - name: Узнать текущую сборку macOS
+      ansible.builtin.command: sw_vers -buildVersion
+      register: macos_build
+      changed_when: false
+
+    - name: Получить доступные обновления macOS
+      ansible.builtin.shell: |
+        set -o pipefail
+        major="$(sw_vers -productVersion | cut -d. -f1)"
+        softwareupdate -l 2>&1 | awk -v major="$major" '
+          /^\* Label: / { label = substr($0, index($0, ": ") + 2); next }
+          label != "" && /Version: / {
+            match($0, /Version: [0-9.]+/); v = substr($0, RSTART + 9, RLENGTH - 9)
+            split(v, vp, "."); n = split(label, lp, "-")
+            if (label ~ /^macOS/ && vp[1] == major) print v, lp[n], label
+            label = ""
+          }'
+      args:
+        executable: /bin/bash
+      register: macos_updates
+      changed_when: false
+
+    - name: Разобрать доступные обновления
+      ansible.builtin.set_fact:
+        macos_offers: >-
+          {% set d = {} %}{% for l in macos_updates.stdout_lines %}{% set p = l.split(' ', 2) %}{% set _ = d.update({p[1]: p[2]}) %}{% endfor %}{{ d }}
+        macos_candidates: >-
+          {% set c = [macos_version.stdout ~ ' ' ~ macos_build.stdout] %}{% for l in macos_updates.stdout_lines %}{% set _ = c.append(l.split(' ')[:2] | join(' ')) %}{% endfor %}{{ c }}
+
+    - name: Найти самую свежую сборку среди узлов
+      run_once: true
+      delegate_to: localhost
+      ansible.builtin.shell: >-
+        printf '%s\n' {{ ansible_play_hosts | map('extract', hostvars, 'macos_candidates') | flatten | map('quote') | join(' ') }}
+        | sort -V | tail -n1
+      register: macos_latest
+      changed_when: false
+      when: macos_target_build == 'latest'
+
+    - name: Зафиксировать целевую сборку
+      run_once: true
+      ansible.builtin.set_fact:
+        macos_target: "{{ macos_latest.stdout.split(' ')[1] if macos_target_build == 'latest' else macos_target_build }}"
+
+    - name: Проверить, что целевая сборка доступна каждому узлу
+      ansible.builtin.assert:
+        that: macos_build.stdout == macos_target or macos_target in macos_offers
+        fail_msg: >-
+          Нужна {{ macos_target }}, а на узле стоит {{ macos_build.stdout }}
+          и предлагается {{ (macos_offers | list | join(', ')) or 'ничего' }}
+        quiet: true
+
+    - name: Показать план
+      run_once: true
+      ansible.builtin.debug:
+        msg: >-
+          Целевая сборка {{ macos_target }}. Обновятся:
+          {{ (ansible_play_hosts | map('extract', hostvars) | rejectattr('macos_build.stdout', 'eq', macos_target)
+              | map(attribute='inventory_hostname') | join(', ')) or 'никто, все узлы уже на ней' }}
+
+
+# ---------- Плей 2. Обновление по одному узлу ----------
 - name: Обновление macOS
   hosts: mac-studios
   serial: 1
   vars_files:
     - vault.yml
   vars:
-    macos_target_build: "26B131"
     ansible_become_password: "{{ vault_admin_password }}"
     ansible_ssh_common_args: "-o PasswordAuthentication=no -o PreferredAuthentications=publickey"
 
@@ -15,25 +91,15 @@
       changed_when: false
 
     - name: Обновить ноду
-      when: macos_build.stdout != macos_target_build
+      when: macos_build.stdout != macos_target
       block:
-        - name: Найти обновление до нужной сборки
-          ansible.builtin.shell: |
-            set -o pipefail
-            softwareupdate -l 2>&1 | sed -n 's/^\* Label: \(.*-{{ macos_target_build }}\)$/\1/p' | head -n1
-          args:
-            executable: /bin/bash
-          register: macos_label
-          changed_when: false
-          failed_when: macos_label.stdout == ""
-
         - name: Установить обновление и перезагрузить
           become: true
           ansible.builtin.command:
             argv:
               - softwareupdate
               - --install
-              - "{{ macos_label.stdout }}"
+              - "{{ macos_offers[macos_target] }}"
               - --agree-to-license
               - --restart
               - --user
@@ -63,7 +129,7 @@
           ansible.builtin.command: sw_vers -buildVersion
           register: macos_build_after
           changed_when: false
-          failed_when: macos_build_after.stdout != macos_target_build
+          failed_when: macos_build_after.stdout != macos_target
 
         - name: Проверить, что RDMA включён
           ansible.builtin.command: rdma_ctl status
