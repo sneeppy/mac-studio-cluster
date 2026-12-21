@@ -9,7 +9,7 @@
     exo_home: "/Users/{{ exo_user }}"
     exo_dir: "{{ exo_home }}/exo"
     exo_repo: "https://github.com/sneeppy/exo.git"
-    exo_version: "96349e7e424166a90b0170674e9a60e0205bc02d"
+    exo_version: "0b7b6c1468f140a825fb7786765a7ee6b5cc1ae1"
     exo_namespace: "mac-studio-cluster"
     exo_configure_rdma_net: true
     exo_force_rebuild: false
@@ -500,6 +500,8 @@
               <!-- mlx из git несёт дату сборки в build id: без override ноды, собранные в разные дни, не соединяются -->
               <key>EXO_BUILD_ID</key>
               <string>{{ exo_version }}</string>
+              <key>EXO_PER_NODE_DOWNLOAD</key>
+              <string>1</string>
             </dict>
             <key>RunAtLoad</key>
             <true/>
