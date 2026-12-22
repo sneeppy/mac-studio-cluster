@@ -9,7 +9,7 @@
     exo_home: "/Users/{{ exo_user }}"
     exo_dir: "{{ exo_home }}/exo"
     exo_repo: "https://github.com/sneeppy/exo.git"
-    exo_version: "0b7b6c1468f140a825fb7786765a7ee6b5cc1ae1"
+    exo_version: "7fd04235a5c46b2b52f83a57972f6f839cbf01da"
     exo_namespace: "mac-studio-cluster"
     exo_configure_rdma_net: true
     exo_force_rebuild: false
